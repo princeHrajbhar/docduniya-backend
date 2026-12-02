@@ -5,6 +5,7 @@ import { logger } from '../../../config/Logger.js';
 import { deleteAsset, getAssetUrl, uploadAsset, type StoredAsset } from '../../file-manager/index.js';
 import { USER_ROLES, User } from '../../auth/auth.model.js';
 import { deleteReviewsForPatientProfile } from '../../doctor/doctor-review/doctorReview.service.js';
+import { cancelUpcomingAppointments } from '../../doctor/appointment/appointment.availability.js';
 import { PatientProfile, type IPatientProfile } from './patientProfile.model.js';
 import type {
   AdminCreatePatientProfileInput,
@@ -155,6 +156,7 @@ export class PatientProfileService {
     const photo = storedPhoto(profile);
     await PatientProfile.deleteOne({ _id: profile._id });
     await deleteReviewsForPatientProfile(profile._id);
+    await cancelUpcomingAppointments({ patientId: profile._id }, 'patient_request', 'Patient profile deleted');
     if (photo) {
       await deleteAsset(photo).catch((error) =>
         logger.error({ error, patientProfileId: profile._id }, 'Patient profile deleted but its photo could not be removed'),

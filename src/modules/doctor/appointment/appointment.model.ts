@@ -1,10 +1,17 @@
 import mongoose, { Schema, type Document, type Model, type Types } from 'mongoose';
-import { storedAssetSchema, type StoredAsset } from '../file-manager/index.js';
-import { CONSULTATION_MODES } from '../doctor/doctor-profile/doctorProfile.model.js';
-import { GENDERS } from '../Patient/patient-profile/patientProfile.model.js';
+import { storedAssetSchema, type StoredAsset } from '../../file-manager/index.js';
+import { CONSULTATION_MODES } from '../doctor-profile/doctorProfile.model.js';
+import { GENDERS } from '../../Patient/patient-profile/patientProfile.model.js';
 
 /**
  * Appointment between a patient and a doctor.
+ *
+ * Booking works like checking out a food order:
+ *   1. the patient picks a free slot (generated from the doctor's availability schedule)
+ *   2. the slot is HELD for a few minutes while they finish (status `held`, `expiresAt`)
+ *   3. on confirm the server re-checks that the slot and the doctor are still available,
+ *      and only then the appointment becomes `confirmed`.
+ * A hold nobody confirms lapses to `expired` and frees the slot.
  *
  * Field coverage follows the HL7 FHIR "Appointment" resource (status, type, priority,
  * reason, participants, start/end, cancellation reason, follow-up link, patient
@@ -19,17 +26,17 @@ import { GENDERS } from '../Patient/patient-profile/patientProfile.model.js';
 // ---------------------------------------------------------------------------
 
 /**
- * requested:       waiting for the doctor/clinic to confirm
- * confirmed:       booked
+ * held:            slot reserved while the patient completes booking (expires at `expiresAt`)
+ * confirmed:       booked; the slot and the doctor were available at confirmation
  * checked_in:      patient arrived at the clinic / joined the waiting room
  * in_progress:     consultation running
  * completed:       consultation finished
- * cancelled:       cancelled by patient, doctor, admin or system
+ * cancelled:       cancelled by patient, doctor, organization, admin or system
  * no_show:         patient did not attend
- * expired:         request lapsed without confirmation
+ * expired:         hold lapsed without confirmation
  */
 export const APPOINTMENT_STATUSES = [
-  'requested',
+  'held',
   'confirmed',
   'checked_in',
   'in_progress',
@@ -60,7 +67,11 @@ export const PRIORITIES = ['routine', 'urgent', 'emergency'] as const;
 
 export const BOOKING_SOURCES = ['patient_app', 'patient_web', 'doctor', 'admin', 'front_desk', 'walk_in', 'phone'] as const;
 
-export const ACTOR_ROLES = ['patient', 'doctor', 'admin', 'system'] as const;
+/** Statuses in which the appointment is still upcoming / bookable-side active. */
+export const ACTIVE_STATUSES = ['held', 'confirmed', 'checked_in', 'in_progress'] as const;
+
+/** `organization` = the organization's creator / front desk. */
+export const ACTOR_ROLES = ['patient', 'doctor', 'organization', 'admin', 'system'] as const;
 
 export const CANCELLATION_CATEGORIES = [
   'patient_request',
@@ -85,9 +96,16 @@ export const REMINDER_TYPES = [
   'cancellation_notice',
   'follow_up_due',
   'review_request',
+  /** The doctor can no longer attend the booked time. */
+  'availability_notice',
 ] as const;
 
-export const REMINDER_STATUSES = ['scheduled', 'sent', 'failed', 'skipped'] as const;
+/**
+ * scheduled: waiting for its time
+ * sending:   claimed by a worker (reclaimed if the worker dies, see the reminder sender)
+ * sent / failed / skipped: final
+ */
+export const REMINDER_STATUSES = ['scheduled', 'sending', 'sent', 'failed', 'skipped'] as const;
 
 export const LIMITS = {
   symptoms: 20,
@@ -170,6 +188,14 @@ export interface Cancellation {
   category: Values<typeof CANCELLATION_CATEGORIES>;
   reason?: string;
   cancelledAt: Date;
+  /** Cancelled by the patient shortly before the visit (see LATE_CANCELLATION_HOURS). */
+  isLateCancellation?: boolean;
+}
+
+/** Set when the doctor stopped being available for a booked time (leave, schedule change, suspension). */
+export interface AvailabilityIssue {
+  reason: string;
+  detectedAt: Date;
 }
 
 export interface RescheduleEntry {
@@ -193,12 +219,19 @@ export interface StatusChange {
 }
 
 export interface Reminder {
+  _id?: Types.ObjectId;
   type: Values<typeof REMINDER_TYPES>;
   channel: Values<typeof REMINDER_CHANNELS>;
   scheduledFor: Date;
   status: Values<typeof REMINDER_STATUSES>;
   sentAt?: Date;
+  /** Failure message, or why it was skipped. */
   error?: string;
+  attempts: number;
+  /** Set while a worker is sending it; a stale claim is taken over by another worker. */
+  claimedAt?: Date;
+  claimId?: string;
+  messageId?: string;
 }
 
 export interface FollowUp {
@@ -249,14 +282,22 @@ export interface IAppointment extends Document {
   scheduledEnd: Date;
   durationMinutes: number;
   timezone: string;
+  /** Local calendar date of the visit in `timezone` (YYYY-MM-DD). */
+  localDate: string;
+  /** The availability schedule the slot came from. */
+  scheduleId?: Types.ObjectId;
   /** Position inside a multi-patient slot (1..maxPatientsPerSlot). */
   slotSequence: number;
   /** Clinic queue number for the day. */
   tokenNumber?: number;
   /** Derived: true while the appointment occupies its slot. */
   holdsSlot: boolean;
-  /** When an unconfirmed request lapses. */
+  /** When a hold lapses if it is not confirmed. */
   expiresAt?: Date;
+  /** Client-supplied key that makes retried booking requests return the same appointment. */
+  idempotencyKey?: string;
+  /** The doctor is no longer available at this time; the patient should reschedule or cancel. */
+  availabilityIssue?: AvailabilityIssue;
 
   // Status
   status: Values<typeof APPOINTMENT_STATUSES>;
@@ -428,6 +469,12 @@ const cancellationSchema = embedded<Cancellation>({
   category: oneOf(CANCELLATION_CATEGORIES, true),
   reason: str(1000),
   cancelledAt: { type: Date, required: true },
+  isLateCancellation: Boolean,
+});
+
+const availabilityIssueSchema = embedded<AvailabilityIssue>({
+  reason: str(500, true),
+  detectedAt: { type: Date, required: true },
 });
 
 const rescheduleEntrySchema = sub<RescheduleEntry>({
@@ -457,6 +504,10 @@ const reminderSchema = sub<Reminder>({
   status: { ...oneOf(REMINDER_STATUSES), default: 'scheduled' },
   sentAt: Date,
   error: str(500),
+  attempts: { type: Number, default: 0, min: 0 },
+  claimedAt: Date,
+  claimId: str(64),
+  messageId: str(300),
 });
 
 const followUpSchema = embedded<FollowUp>({
@@ -501,13 +552,17 @@ const AppointmentSchema = new Schema<IAppointment>(
     scheduledEnd: { type: Date, required: true },
     durationMinutes: { type: Number, min: 5, max: 480 },
     timezone: { ...str(50), default: 'Asia/Kolkata' },
+    localDate: { type: String, required: true, match: [/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'] },
+    scheduleId: ref('DoctorAvailability'),
     slotSequence: { type: Number, min: 1, max: 100, default: 1 },
     tokenNumber: { type: Number, min: 1 },
     holdsSlot: { type: Boolean, default: true },
     expiresAt: Date,
+    idempotencyKey: str(100),
+    availabilityIssue: { type: availabilityIssueSchema },
 
     // Status
-    status: { ...oneOf(APPOINTMENT_STATUSES), default: 'requested' },
+    status: { ...oneOf(APPOINTMENT_STATUSES), default: 'held' },
     confirmedAt: Date,
     checkedInAt: Date,
     consultationStartedAt: Date,
@@ -587,17 +642,23 @@ AppointmentSchema.pre('validate', function () {
   if (this.consultationMode === 'home_visit' && !this.homeVisitAddress) {
     this.invalidate('homeVisitAddress', 'A home visit needs the patient address');
   }
-  if (this.consultationMode === 'in_person' && !this.practiceLocationId) {
-    this.invalidate('practiceLocationId', 'An in-person appointment needs a practice location');
+  if (this.consultationMode === 'in_person' && !this.practiceLocationId && !this.organizationId) {
+    this.invalidate('organizationId', 'An in-person appointment needs the organization or practice location the patient visits');
   }
 
   // Online consultations need patient consent once booked (Telemedicine Practice Guidelines)
-  const pastRequest = !['requested', 'cancelled', 'expired'].includes(this.status);
-  if (ONLINE_MODES.includes(this.consultationMode) && pastRequest && !this.consents?.teleconsultationConsentAt) {
+  const pastHold = !['held', 'cancelled', 'expired'].includes(this.status);
+  if (ONLINE_MODES.includes(this.consultationMode) && pastHold && !this.consents?.teleconsultationConsentAt) {
     this.invalidate('consents.teleconsultationConsentAt', 'The patient must consent to teleconsultation');
   }
 
   // Status requirements
+  if (this.status === 'held' && !this.expiresAt) {
+    this.invalidate('expiresAt', 'A held slot needs an expiry time');
+  }
+  if (this.status !== 'held' && this.status !== 'expired' && this.status !== 'cancelled' && !this.confirmedAt) {
+    this.invalidate('confirmedAt', 'Confirmation time is required once an appointment is confirmed');
+  }
   if (this.status === 'cancelled' && !this.cancellation) {
     this.invalidate('cancellation', 'Cancellation details are required for a cancelled appointment');
   }
@@ -641,6 +702,17 @@ AppointmentSchema.pre(['updateOne', 'updateMany', 'findOneAndUpdate'], function 
 // ---------------------------------------------------------------------------
 
 AppointmentSchema.index({ appointmentNumber: 1 }, { unique: true });
+
+// Retried booking requests (double tap, network retry) find the appointment they already made.
+AppointmentSchema.index(
+  { patientUserId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } },
+);
+// "One booking per doctor per day" and day views.
+AppointmentSchema.index({ patientId: 1, doctorId: 1, localDate: 1 });
+AppointmentSchema.index({ doctorId: 1, localDate: 1 });
+// Appointments the doctor can no longer attend.
+AppointmentSchema.index({ doctorId: 1, 'availabilityIssue.detectedAt': 1 }, { sparse: true });
 
 // No double booking: each position in a doctor's slot can be held by one active appointment.
 AppointmentSchema.index(

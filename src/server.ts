@@ -8,6 +8,14 @@ import {
   startRatingReconciliation,
   stopRatingReconciliation,
 } from './modules/doctor/doctor-review/doctorReview.scheduler.js';
+import {
+  startAppointmentHoldSweeper,
+  stopAppointmentHoldSweeper,
+} from './modules/doctor/appointment/appointment.scheduler.js';
+import {
+  startMembershipExpirySweeper,
+  stopMembershipExpirySweeper,
+} from './modules/doctor/doctor-organization/organizationMembership.scheduler.js';
 
 const PORT = Number(process.env.PORT || 5000);
 
@@ -33,6 +41,8 @@ async function start(): Promise<void> {
   });
 
   startRatingReconciliation();
+  startAppointmentHoldSweeper();
+  startMembershipExpirySweeper();
 
   // Bound idle/header exposure while still allowing large video uploads.
   server.maxHeadersCount = 100;
@@ -46,6 +56,8 @@ async function start(): Promise<void> {
     stopping = true;
     logger.info({ signal }, 'Stopping API server');
     stopRatingReconciliation();
+    stopAppointmentHoldSweeper();
+    stopMembershipExpirySweeper();
 
     server.close(async () => {
       closeEmailProvider();

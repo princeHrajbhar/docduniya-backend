@@ -22,6 +22,11 @@ export const ErrorCode = {
   INTERNAL: "INTERNAL",
   BAD_REQUEST: "BAD_REQUEST",
   DUPLICATE_ENTRY: "DUPLICATE_ENTRY",
+  // Appointment booking
+  SLOT_UNAVAILABLE: "SLOT_UNAVAILABLE",
+  HOLD_EXPIRED: "HOLD_EXPIRED",
+  BOOKING_CONFLICT: "BOOKING_CONFLICT",
+  BOOKING_LIMIT: "BOOKING_LIMIT",
 } as const;
 
 // Create a TypeScript type from the object values
@@ -32,15 +37,17 @@ export class AppError extends Error {
   public readonly statusCode: number;
   public readonly code: ErrorCode;
   public readonly isOperational: boolean;
+  /** Optional machine-readable extras returned to the client (e.g. alternative slots). */
+  public details?: unknown;
 
   constructor(
-    message: string, 
-    statusCode: number, 
-    code: ErrorCode, 
+    message: string,
+    statusCode: number,
+    code: ErrorCode,
     isOperational = true
   ) {
     super(message);
-    
+
     this.statusCode = statusCode;
     this.code = code;
     this.isOperational = isOperational;

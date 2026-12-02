@@ -1,12 +1,14 @@
-import crypto from 'node:crypto';
+﻿import crypto from 'node:crypto';
 import mongoose, { type FilterQuery, type SortOrder } from 'mongoose';
 import slugify from 'slugify';
 import { AppError, ErrorCode } from '../../../errors/AppError.js';
 import { logger } from '../../../config/Logger.js';
 import { deleteAsset, deleteAssets, uploadAsset, type StoredAsset } from '../../file-manager/index.js';
 import { USER_ROLES, User } from '../../auth/auth.model.js';
-import { Appointment } from '../../appointment/appointment.model.js';
+import { Appointment } from '../appointment/appointment.model.js';
 import { DoctorProfile } from '../doctor-profile/doctorProfile.model.js';
+import { deleteSchedulesForOrganization } from '../doctor-availability/doctorAvailability.service.js';
+import { safeReconcileAvailabilityIssues } from '../appointment/appointment.availability.js';
 import { LIMITS, Organization, type IOrganization } from './organization.model.js';
 import { OrganizationMembership } from './organizationMembership.model.js';
 import {
@@ -227,6 +229,7 @@ export class OrganizationService {
     await Organization.deleteOne({ _id: organization._id });
     await Promise.all([
       OrganizationMembership.deleteMany({ organizationId: organization._id }),
+      deleteSchedulesForOrganization(organization._id),
       DoctorProfile.updateMany(
         { 'practiceLocations.organizationId': organization._id },
         { $unset: { 'practiceLocations.$[location].organizationId': 1 } },
@@ -286,6 +289,7 @@ export class OrganizationService {
     organization.isListed = verified && organization.status === 'active';
     await this.save(organization, actor);
     logger.info({ actorUserId: actor.userId, organizationId: organization._id, status: decision.status }, 'Organization verification decided');
+    await safeReconcileAvailabilityIssues({ organizationId: organization._id });
     return organization;
   }
 
@@ -295,6 +299,7 @@ export class OrganizationService {
     organization.isListed = change.status === 'active' && organization.verificationStatus === 'verified';
     await this.save(organization, actor);
     logger.info({ actorUserId: actor.userId, organizationId: organization._id, status: change.status }, 'Organization status changed');
+    await safeReconcileAvailabilityIssues({ organizationId: organization._id });
     return organization;
   }
 

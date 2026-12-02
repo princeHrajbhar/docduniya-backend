@@ -6,6 +6,11 @@ import { logger } from '../../../config/Logger.js';
 import { deleteAsset, deleteAssets, uploadAsset, type StoredAsset } from '../../file-manager/index.js';
 import { USER_ROLES, User } from '../../auth/auth.model.js';
 import { deleteReviewsForDoctorProfile } from '../doctor-review/doctorReview.service.js';
+import { deleteSchedulesForDoctor } from '../doctor-availability/doctorAvailability.service.js';
+import {
+  cancelUpcomingAppointments,
+  safeReconcileAvailabilityIssues,
+} from '../appointment/appointment.availability.js';
 import { DoctorProfile, LIMITS, type IDoctorProfile } from './doctorProfile.model.js';
 import {
   ITEM_DOCUMENT_SECTIONS,
@@ -201,6 +206,8 @@ export class DoctorProfileService {
     const assets = allAssetsOf(profile);
     await DoctorProfile.deleteOne({ _id: profile._id });
     await deleteReviewsForDoctorProfile(profile._id);
+    await deleteSchedulesForDoctor(profile._id);
+    await cancelUpcomingAppointments({ doctorId: profile._id }, 'doctor_unavailable', 'The doctor is no longer on the platform');
     await deleteAssets(assets).catch((error) =>
       logger.error({ error, doctorProfileId: profile._id }, 'Doctor profile deleted but some files could not be removed'),
     );
@@ -282,6 +289,7 @@ export class DoctorProfileService {
     if (change.status !== 'active') profile.isProfilePublic = false;
     await this.save(profile, actor);
     logger.info({ actorUserId: actor.userId, doctorProfileId: profile._id, status: change.status }, 'Doctor status changed');
+    await safeReconcileAvailabilityIssues({ doctorId: profile._id });
     return profile;
   }
 

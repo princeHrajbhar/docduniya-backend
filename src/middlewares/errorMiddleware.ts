@@ -83,7 +83,7 @@ export const globalErrorHandler = (
 
   if (err instanceof AppError) {
     if (err.statusCode >= 500) logger.warn({ err, req: sanitiseReq(req) }, 'Operational server error');
-    fail(res, err.statusCode, err.code, err.message);
+    fail(res, err.statusCode, err.code, err.message, err.details);
     return;
   }
 
@@ -98,8 +98,14 @@ export const globalErrorHandler = (
   });
 };
 
-function fail(res: Response, statusCode: number, code: string, message: string): void {
-  res.status(statusCode).json({ success: false, status: statusCode < 500 ? 'fail' : 'error', code, message });
+function fail(res: Response, statusCode: number, code: string, message: string, details?: unknown): void {
+  res.status(statusCode).json({
+    success: false,
+    status: statusCode < 500 ? 'fail' : 'error',
+    code,
+    message,
+    ...(details !== undefined ? { details } : {}),
+  });
 }
 
 function isZodError(err: unknown): err is { issues: Array<{ message: string }> } {

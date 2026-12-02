@@ -12,6 +12,9 @@ import patientProfileRoutes from './modules/Patient/patient-profile/patientProfi
 import doctorProfileRoutes from './modules/doctor/doctor-profile/doctorProfile.route.js';
 import doctorReviewRoutes from './modules/doctor/doctor-review/doctorReview.route.js';
 import organizationRoutes from './modules/doctor/doctor-organization/organization.route.js';
+import doctorAvailabilityRoutes from './modules/doctor/doctor-availability/doctorAvailability.route.js';
+import appointmentRoutes from './modules/doctor/appointment/appointment.route.js';
+import membershipRoutes from './modules/doctor/doctor-organization/organizationMembership.route.js';
 import { securityHeaders } from './middlewares/securityHeaders.middleware.js';
 import { enforceIpBlock } from './middlewares/ipBlock.middleware.js';
 import { globalApiLimiter } from './middlewares/rateLimiter.middleware.js';
@@ -99,6 +102,9 @@ app.use('/api/patient/profile', patientProfileRoutes);
 app.use('/api/doctor/profile', doctorProfileRoutes);
 app.use('/api/doctor/reviews', doctorReviewRoutes);
 app.use('/api/doctor/organizations', organizationRoutes);
+app.use('/api/doctor/availability', doctorAvailabilityRoutes);
+app.use('/api/doctor/appointments', appointmentRoutes);
+app.use('/api/doctor/memberships', membershipRoutes);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ success: false, status: 'fail', code: 'BAD_REQUEST', message: 'Route not found' });
