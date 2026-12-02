@@ -4,6 +4,7 @@ import type { AuthRequest } from '../../middlewares/auth.middleware.js';
 import { UserService } from '../user/user.service.js';
 import { AppError, ErrorCode } from '../../errors/AppError.js';
 import { getRolePermissions } from '../access-control/role.service.js';
+import { portalOfRole, type AuthPortal } from './auth.portals.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
 const sameSite = resolveSameSite(process.env.AUTH_COOKIE_SAME_SITE);
@@ -30,13 +31,12 @@ const refreshCookieOptions: CookieOptions = {
 const clearCookieOptions: CookieOptions = { ...baseCookieOptions };
 const userService = new UserService();
 
-export const register = async (
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> => {
+type Handler = (req: Request, res: Response, next: NextFunction) => Promise<void>;
+
+/** POST /patient/register, /doctor/register: self sign-up with that portal's role. */
+export const register = (portal: AuthPortal): Handler => async (req, res, next) => {
   try {
-    const result = await authService.registerUser(req.body);
+    const result = await authService.registerUser(req.body, portal);
     res.status(201).json({
       success: true,
       message: 'Registration successful. Please check your email for the OTP. If it is not in your inbox, check the spam or junk folder.',
@@ -45,6 +45,35 @@ export const register = async (
   } catch (error) {
     next(error);
   }
+};
+
+/**
+ * POST /admin/register (super-admin only): creates an admin account. It is verified straight
+ * away and the new admin gets a one-time link to set their own password.
+ */
+export const registerAdmin = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { email, password, role } = req.body as { email: string; password: string; role: string };
+    const result = await userService.createUser({ email, password, role, isVerified: true }, req.user!.userId);
+    res.status(201).json({
+      success: true,
+      message: 'Admin account created. A password setup link was sent to the new admin.',
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** The old single entry points: tell clients where to go instead of a bare 404. */
+export const retiredEndpoint = (action: 'register' | 'login' | 'google'): Handler => async (_req, res) => {
+  const portals = action === 'register' ? ['patient', 'doctor'] : ['patient', 'doctor', 'admin'];
+  res.status(410).json({
+    success: false,
+    status: 'fail',
+    code: 'BAD_REQUEST',
+    message: `This endpoint was split by account type. Use ${portals.map((p) => `/api/auth/${p}/${action}`).join(', ')}.`,
+  });
 };
 
 export const verifyOtpController = async (
@@ -78,17 +107,11 @@ export const resendOtpController = async (
   }
 };
 
-export const loginController = async (
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> => {
+/** POST /patient/login, /doctor/login, /admin/login: only accounts of that kind get in. */
+export const loginController = (portal: AuthPortal): Handler => async (req, res, next) => {
   try {
     const { email, password } = req.body;
-    const { accessToken, refreshToken } = await authService.loginUser(email, password, {
-      userAgent: req.get('user-agent'),
-      ip: req.ip || req.socket.remoteAddress,
-    });
+    const { accessToken, refreshToken, role } = await authService.loginUser(email, password, sessionMeta(req), portal);
 
     res.cookie('accessToken', accessToken, accessCookieOptions);
     res.cookie('refreshToken', refreshToken, refreshCookieOptions);
@@ -96,24 +119,18 @@ export const loginController = async (
     res.status(200).json({
       success: true,
       message: 'Logged in successfully',
-      // Kept for clients using Authorization: Bearer <token>.
-      data: { accessToken },
+      // accessToken kept for clients using Authorization: Bearer <token>.
+      data: { accessToken, role, portal },
     });
   } catch (error) {
     next(error);
   }
 };
 
-export const googleLoginController = async (
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> => {
+/** POST /patient/google, /doctor/google, /admin/google. */
+export const googleLoginController = (portal: AuthPortal): Handler => async (req, res, next) => {
   try {
-    const { accessToken, refreshToken } = await authService.loginWithGoogle(req.body.credential, {
-      userAgent: req.get('user-agent'),
-      ip: req.ip || req.socket.remoteAddress,
-    });
+    const { accessToken, refreshToken, role } = await authService.loginWithGoogle(req.body.credential, sessionMeta(req), portal);
 
     res.cookie('accessToken', accessToken, accessCookieOptions);
     res.cookie('refreshToken', refreshToken, refreshCookieOptions);
@@ -121,12 +138,16 @@ export const googleLoginController = async (
     res.status(200).json({
       success: true,
       message: 'Signed in with Google successfully',
-      data: { accessToken },
+      data: { accessToken, role, portal },
     });
   } catch (error) {
     next(error);
   }
 };
+
+function sessionMeta(req: Request) {
+  return { userAgent: req.get('user-agent'), ip: req.ip || req.socket.remoteAddress };
+}
 
 export const refreshController = async (
   req: Request,
@@ -259,6 +280,8 @@ export const meController = async (
         userId: user._id,
         email: user.email,
         role: user.role,
+        /** Which app / login this account belongs to: patient, doctor or admin. */
+        portal: portalOfRole(user.role),
         isVerified: user.isVerified,
         mustChangePassword: user.mustChangePassword === true,
         permissions,

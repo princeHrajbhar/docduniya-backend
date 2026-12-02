@@ -32,6 +32,15 @@ export const registerSchema = z.object({
   password: passwordSchema,
 });
 
+/** POST /admin/register (super-admin only). The password is a temporary one; the admin must change it. */
+export const adminRegisterSchema = z
+  .object({
+    email: emailSchema,
+    password: passwordSchema,
+    role: z.enum(['admin', 'super-admin']).default('admin'),
+  })
+  .strict();
+
 export const verifyOtpSchema = z.object({
   email: emailSchema,
   otp: otpField,

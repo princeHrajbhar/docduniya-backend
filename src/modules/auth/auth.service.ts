@@ -2,7 +2,8 @@ import bcrypt from 'bcrypt';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { OAuth2Client } from 'google-auth-library';
-import { User, OTP, Session, DEFAULT_USER_ROLE } from './auth.model.js';
+import { User, OTP, Session } from './auth.model.js';
+import { PORTALS, portalOfRole, roleBelongsToPortal, type AuthPortal } from './auth.portals.js';
 import type { OTPType } from './auth.model.js';
 import { generateOTP, generateSecureToken } from './auth.utils.js';
 import { sendEmail } from '../../email/email.service.js';
@@ -44,12 +45,24 @@ export function splitToken(token: string): [string, string] {
   return [token.slice(0, separatorIndex), token.slice(separatorIndex + 1)];
 }
 
-export const registerUser = async (payload: { email: string; password: string }) => {
+/** Self sign-up through the patient or doctor portal; the account gets that portal's role. */
+export const registerUser = async (payload: { email: string; password: string }, portal: AuthPortal) => {
   const { email, password } = payload;
+  const role = PORTALS[portal].registerRole;
+  if (!role) {
+    throw new AppError('Accounts of this kind cannot be registered here', 403, ErrorCode.FORBIDDEN);
+  }
   const existingUser = await User.findOne({ email });
 
   if (existingUser?.isVerified) {
-    throw new AppError('User already exists', 409, ErrorCode.USER_EXISTS);
+    const otherPortal = portalOfRole(existingUser.role);
+    throw new AppError(
+      otherPortal === portal
+        ? 'User already exists'
+        : `This email is already registered as a ${PORTALS[otherPortal].label} account`,
+      409,
+      ErrorCode.USER_EXISTS,
+    );
   }
 
   await assertOtpCooldown(email, 'REGISTER');
@@ -61,9 +74,10 @@ export const registerUser = async (payload: { email: string; password: string })
   const hashedOtp = await bcrypt.hash(otp, BCRYPT_ROUNDS);
   const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
 
+  // An unverified earlier sign-up is replaced, including its role (it was never completed).
   await User.findOneAndUpdate(
-    { email },
-    { $set: { email, password: hashedPassword, isVerified: false } },
+    { email, isVerified: { $ne: true } },
+    { $set: { email, password: hashedPassword, isVerified: false, role } },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
 
@@ -73,8 +87,8 @@ export const registerUser = async (payload: { email: string; password: string })
     sendEmail({ to: email, senderPurpose: 'auth', subject: 'Verify your account', template: 'account-verification', html: otpTemplate(otp) }),
   ]);
 
-  logger.info({ email }, 'Registration initiated — OTP sent');
-  return { email };
+  logger.info({ email, portal }, 'Registration initiated — OTP sent');
+  return { email, role };
 };
 
 export const verifyOTP = async (payload: { email: string; otp: string }) => {
@@ -106,7 +120,8 @@ export const verifyOTP = async (payload: { email: string; otp: string }) => {
 export const loginUser = async (
   email: string,
   password: string,
-  meta: SessionMeta = {},
+  meta: SessionMeta,
+  portal: AuthPortal,
 ) => {
   const user = await User.findOne({ email }).select('+password');
 
@@ -149,14 +164,18 @@ export const loginUser = async (
     },
   );
 
+  // Checked only after the password, so the account type is never revealed to a guesser.
+  assertPortal(user.role, portal);
+
   const tokens = await createSessionForUser(user, meta);
-  logger.info({ userId: user._id, sessionId: tokens.sessionId }, 'User logged in');
-  return { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken };
+  logger.info({ userId: user._id, sessionId: tokens.sessionId, portal }, 'User logged in');
+  return { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, role: user.role };
 };
 
 export const loginWithGoogle = async (
   credential: string,
-  meta: SessionMeta = {},
+  meta: SessionMeta,
+  portal: AuthPortal,
 ) => {
   const clientId = getRequiredEnv('GOOGLE_CLIENT_ID');
 
@@ -176,10 +195,13 @@ export const loginWithGoogle = async (
   }
 
   let user = await User.findOne({ googleSub }).select('+googleSub');
+  if (user) assertPortal(user.role, portal);
 
   if (!user) {
     const existingByEmail = await User.findOne({ email }).select('+googleSub');
     if (existingByEmail) {
+      // Never link a Google account to an account of another kind through the wrong portal.
+      if (existingByEmail.isVerified) assertPortal(existingByEmail.role, portal);
       if (existingByEmail.googleSub && existingByEmail.googleSub !== googleSub) {
         throw new AppError('This email is already linked to another Google account', 409, ErrorCode.USER_EXISTS);
       }
@@ -192,6 +214,12 @@ export const loginWithGoogle = async (
         );
       }
 
+      // An unfinished (unverified) sign-up becomes an account of this portal.
+      if (!existingByEmail.isVerified) {
+        const role = PORTALS[portal].registerRole;
+        if (!role) throw new AppError('No admin account exists for this Google account', 401, ErrorCode.INVALID_CREDENTIALS);
+        existingByEmail.role = role;
+      }
       existingByEmail.googleSub = googleSub;
       existingByEmail.isVerified = true;
       existingByEmail.failedLoginAttempts = 0;
@@ -200,11 +228,15 @@ export const loginWithGoogle = async (
       await existingByEmail.save();
       user = existingByEmail;
     } else {
+      const role = PORTALS[portal].allowGoogleSignUp ? PORTALS[portal].registerRole : null;
+      if (!role) {
+        throw new AppError('No admin account exists for this Google account', 401, ErrorCode.INVALID_CREDENTIALS);
+      }
       user = await User.create({
         email,
         googleSub,
         isVerified: true,
-        role: DEFAULT_USER_ROLE,
+        role,
         failedLoginAttempts: 0,
       });
     }
@@ -222,9 +254,20 @@ export const loginWithGoogle = async (
   ]);
 
   const tokens = await createSessionForUser(user, meta);
-  logger.info({ userId: user._id, sessionId: tokens.sessionId }, 'User logged in with Google');
-  return { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken };
+  logger.info({ userId: user._id, sessionId: tokens.sessionId, portal }, 'User logged in with Google');
+  return { accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, role: user.role };
 };
+
+/** Refuses an account of another kind, pointing it at the right login. */
+function assertPortal(role: string, portal: AuthPortal): void {
+  if (roleBelongsToPortal(role, portal)) return;
+  const correct = portalOfRole(role);
+  throw new AppError(
+    `This is a ${PORTALS[correct].label} account. Please sign in through the ${PORTALS[correct].label} login.`,
+    403,
+    ErrorCode.FORBIDDEN,
+  );
+}
 
 export const refreshTokenService = async (oldToken: string) => {
   const [sessionId, secret] = splitToken(oldToken);
