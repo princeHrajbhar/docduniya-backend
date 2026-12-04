@@ -152,6 +152,7 @@ export class UserService {
   }
 
   async updateUser(id: string, data: UpdateUserInput, actorUserId: string) {
+    await assertCanManageAccount(id, actorUserId);
     const currentUser = await User.findById(id);
     if (!currentUser) {
       throw new AppError('User not found', 404, ErrorCode.USER_NOT_FOUND);
@@ -279,6 +280,7 @@ export class UserService {
       throw new AppError('You cannot delete your own admin account', 400, ErrorCode.BAD_REQUEST);
     }
 
+    await assertCanManageAccount(id, actorUserId);
     const user = await User.findById(id);
     if (!user) {
       throw new AppError('User not found', 404, ErrorCode.USER_NOT_FOUND);
@@ -311,6 +313,7 @@ export class UserService {
       throw new AppError('You cannot unverify your own admin account', 400, ErrorCode.BAD_REQUEST);
     }
 
+    await assertCanManageAccount(id, actorUserId);
     const user = await User.findById(id);
     if (!user) {
       throw new AppError('User not found', 404, ErrorCode.USER_NOT_FOUND);
@@ -350,6 +353,7 @@ export class UserService {
   }
 
   async revokeUserSession(id: string, sessionId: string, actorUserId: string) {
+    await assertCanManageAccount(id, actorUserId);
     await this.getUserById(id);
     const deleted = await Session.deleteOne({ _id: sessionId, userId: id });
     if (deleted.deletedCount !== 1) {
@@ -360,6 +364,7 @@ export class UserService {
   }
 
   async revokeAllUserSessions(id: string, actorUserId: string) {
+    await assertCanManageAccount(id, actorUserId);
     await this.getUserById(id);
     const result = await Session.deleteMany({ userId: id });
     logger.info(
@@ -389,6 +394,7 @@ export class UserService {
   }
 
   async unlockUser(id: string, actorUserId: string) {
+    await assertCanManageAccount(id, actorUserId);
     const user = await User.findByIdAndUpdate(
       id,
       {
@@ -443,6 +449,20 @@ function assertSafeSelfUpdate(
 
   if (data.isVerified === false) {
     throw new AppError('You cannot unverify your own account', 400, ErrorCode.BAD_REQUEST);
+  }
+}
+
+/** Super Admin accounts can only be changed by a Super Admin, so an Admin cannot take one over. */
+async function assertCanManageAccount(targetUserId: string, actorUserId: string): Promise<void> {
+  const target = await User.findById(targetUserId).select('role').lean();
+  if (target?.role !== 'super-admin') return;
+  const actor = await User.findById(actorUserId).select('role').lean();
+  if (actor?.role !== 'super-admin') {
+    throw new AppError(
+      'Only a Super Admin can manage a Super Admin account',
+      403,
+      ErrorCode.FORBIDDEN,
+    );
   }
 }
 
