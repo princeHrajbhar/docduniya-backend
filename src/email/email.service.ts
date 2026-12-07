@@ -1,4 +1,5 @@
 import { logger } from '../config/Logger.js';
+import { AppError, ErrorCode } from '../errors/AppError.js';
 import { getEmailFrom, type EmailSenderPurpose } from './email.config.js';
 import { getEmailProvider } from './email.factory.js';
 
@@ -38,18 +39,29 @@ export async function sendEmail(data: DirectEmailData): Promise<DirectEmailResul
     normalized.fromEmail,
     normalized.senderPurpose ?? 'team',
   );
-  const info = await getEmailProvider().send({
-    from: sender,
-    to: normalized.to,
-    subject: normalized.subject,
-    html: normalized.html,
-    ...(normalized.text ? { text: normalized.text } : {}),
-    ...(normalized.replyTo ? { replyTo: normalized.replyTo } : {}),
-    headers: {
-      ...(normalized.template ? { 'X-QuantumFinix-Template': normalized.template } : {}),
-      ...(normalized.campaignId ? { 'X-QuantumFinix-Campaign-Id': normalized.campaignId } : {}),
-    },
-  });
+  let info;
+  try {
+    info = await getEmailProvider().send({
+      from: sender,
+      to: normalized.to,
+      subject: normalized.subject,
+      html: normalized.html,
+      ...(normalized.text ? { text: normalized.text } : {}),
+      ...(normalized.replyTo ? { replyTo: normalized.replyTo } : {}),
+      headers: {
+        ...(normalized.template ? { 'X-QuantumFinix-Template': normalized.template } : {}),
+        ...(normalized.campaignId ? { 'X-QuantumFinix-Campaign-Id': normalized.campaignId } : {}),
+      },
+    });
+  } catch (error) {
+    // The mail server's reason stays in the log; callers get a message safe to show.
+    logger.error({ err: error, template: normalized.template }, 'Email delivery failed');
+    throw new AppError(
+      "We couldn't send the email right now. Please try again later.",
+      503,
+      ErrorCode.EMAIL_DELIVERY_FAILED,
+    );
+  }
 
   logger.info(
     { to: normalized.to, template: normalized.template, campaignId: normalized.campaignId, messageId: info.messageId },

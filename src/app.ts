@@ -16,6 +16,7 @@ import organizationRoutes from './modules/doctor/doctor-organization/organizatio
 import doctorAvailabilityRoutes from './modules/doctor/doctor-availability/doctorAvailability.route.js';
 import appointmentRoutes from './modules/doctor/appointment/appointment.route.js';
 import membershipRoutes from './modules/doctor/doctor-organization/organizationMembership.route.js';
+import doctorDirectoryRoutes from './modules/doctor/doctor-directory/doctorDirectory.route.js';
 import { securityHeaders } from './middlewares/securityHeaders.middleware.js';
 import { enforceIpBlock } from './middlewares/ipBlock.middleware.js';
 import { globalApiLimiter } from './middlewares/rateLimiter.middleware.js';
@@ -107,6 +108,7 @@ app.use('/api/doctor/organizations', organizationRoutes);
 app.use('/api/doctor/availability', doctorAvailabilityRoutes);
 app.use('/api/doctor/appointments', appointmentRoutes);
 app.use('/api/doctor/memberships', membershipRoutes);
+app.use('/api/public/doctors', doctorDirectoryRoutes);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ success: false, status: 'fail', code: 'BAD_REQUEST', message: 'Route not found' });
