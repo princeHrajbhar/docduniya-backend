@@ -26,8 +26,19 @@ const app: Application = express();
 app.disable('x-powered-by');
 app.set('query parser', 'simple');
 
-if (process.env.NODE_ENV === 'production') {
-  app.set('trust proxy', 1);
+app.set('trust proxy', resolveTrustProxy(process.env.TRUST_PROXY));
+
+/**
+ * Proxies whose X-Forwarded-For header is believed (needed for per-client rate limits).
+ * Production sits behind one load balancer; in development only a proxy on this machine
+ * (e.g. the Next.js dev server) is trusted, so a client cannot fake its IP.
+ */
+function resolveTrustProxy(value?: string): boolean | number | string {
+  const raw = value?.trim();
+  if (!raw) return process.env.NODE_ENV === 'production' ? 1 : 'loopback';
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return /^\d+$/.test(raw) ? Number(raw) : raw;
 }
 
 const configuredOrigins = [
