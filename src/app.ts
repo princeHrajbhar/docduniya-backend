@@ -41,7 +41,11 @@ function resolveTrustProxy(value?: string): boolean | number | string {
   return /^\d+$/.test(raw) ? Number(raw) : raw;
 }
 
+/** The deployed docduniya-frontend; always allowed. Add other sites through CORS_ORIGINS. */
+const LIVE_FRONTEND_ORIGIN = 'https://docduniya-frontend.vercel.app';
+
 const configuredOrigins = [
+  LIVE_FRONTEND_ORIGIN,
   process.env.FRONTEND_URL,
   ...(process.env.CORS_ORIGINS?.split(',') ?? []),
   ...(process.env.NODE_ENV !== 'production'
